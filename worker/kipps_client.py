@@ -82,6 +82,24 @@ class KippsClient:
         inbound = [t for t, r in stamped if r == "user"]
         return (inbound[-1] if inbound else None), stamped[-1][1]
 
+    def conversation(self, phone):
+        """[(datetime_utc, role, text)] for this number, oldest first. Only the latest ~10 messages exist."""
+        data = self._request("GET", f"/integrations/whatsapp-conversation-by-number/?phone_number={phone}")
+        out, seen = [], set()
+        for conv in data.get("results", []):
+            if str(conv.get("phone_number")) != str(phone):
+                continue
+            for m in conv.get("messages", []):
+                try:
+                    dt = datetime.fromisoformat(m["created_at"])
+                except (KeyError, ValueError):
+                    continue
+                item = (dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc), m.get("role"), str(m.get("content") or ""))
+                if item not in seen:
+                    seen.add(item)
+                    out.append(item)
+        return sorted(out, key=lambda x: x[0])
+
     # ----- writes (only used with --send) -----
     def send_template(self, template_name, to, parameters):
         body = {"template_name": template_name, "to": to, "parameters": list(parameters)}

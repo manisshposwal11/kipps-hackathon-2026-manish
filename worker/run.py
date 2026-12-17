@@ -23,6 +23,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .kipps_client import KippsClient
+from .reconcile import RECONCILE_STAGES, reconcile, warnings
 from .rules import (Config, Lead, decide, find_clashes, parse_sent_log, record_send, to_bool, to_int,
                     IST, NUDGE_STAGES)
 
@@ -55,13 +56,41 @@ def lead_from_contact(c, client):
     return lead, dict(cf)
 
 
+def repair_contact(c, client, today, send, out=print):
+    """Fix what the agent forgot to save (see reconcile.py). Updates c in place so later steps see it."""
+    cf = dict(c.get("custom_fields") or {})
+    if str(cf.get("stage") or "").lower() not in RECONCILE_STAGES:
+        return 0
+    phone = str(c.get("phone_number", ""))
+    try:
+        messages = client.conversation(phone) if phone else []
+    except Exception as e:  # the conversation endpoint is flaky; skip this contact, never crash the run
+        out(f"[note] could not read the chat of ...{phone[-4:]}: {e}")
+        messages = []
+    who = f"{cf.get('student_name') or c.get('first_name') or 'unknown'} (...{phone[-4:]})"
+    for note in warnings(cf):
+        out(f"[warn] {who}: {note}")
+    count = 0
+    for fields, reason in reconcile(cf, messages, today):
+        count += 1
+        out(f"[{'FIX ' if send else 'dry '}] {who}: {fields} - {reason}")
+        cf = {**cf, **{k: str(v) for k, v in fields.items()}}
+        if send:
+            client.update_contact(str(c.get("id", "")), cf)
+    c["custom_fields"] = cf
+    return count
+
+
 def run_once(client, cfg, team_phone, send, only=None, now=None, out=print):
     now = now or datetime.now(timezone.utc)
     contacts = client.list_contacts()
     if only:
         contacts = [c for c in contacts if str(c.get("phone_number")) == only]
     leads, planned = [], 0
+    today = now.astimezone(IST).date()
     for c in contacts:
+        fixes = repair_contact(c, client, today, send, out)
+        planned += fixes
         lead, cf = lead_from_contact(c, client)
         leads.append(lead)
         for a in decide(lead, now, cfg):
