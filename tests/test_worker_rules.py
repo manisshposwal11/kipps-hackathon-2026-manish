@@ -59,8 +59,12 @@ class Nudges(unittest.TestCase):
 
     def test_skips(self):
         for kw in ({"stage": "opted_out"}, {"stage": "lost"}, {"stage": "booked"}, {"stage": "visit_done"},
-                   {"needs_human": True}, {"last_role": "user"}, {"last_inbound": None}):
+                   {"last_role": "user"}, {"last_inbound": None}):
             self.assertEqual(decide(lead(**kw), NOON, CFG), [], kw)
+
+    def test_needs_human_gets_no_nudge_only_a_team_alert(self):
+        a = decide(lead(needs_human=True), NOON, CFG)
+        self.assertEqual([(x.template, x.to) for x in a], [("team_alert", "team")])
 
     def test_quiet_hours_block_nudges_but_not_lost(self):
         night = datetime(2026, 12, 16, 22, 0, tzinfo=IST)

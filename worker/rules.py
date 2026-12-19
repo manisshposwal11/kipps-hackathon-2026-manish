@@ -10,7 +10,10 @@ Rules in short:
 - About 48 hours of silence after the second nudge: stage lost, reason
   no_response, and no message.
 - opted_out, lost, booked and visit_done leads are never touched.
-- Leads marked needs_human get no nudges (the team is handling them).
+- Leads marked needs_human get no nudges (the team is handling them). They get
+  one team alert (template team_alert) and, if the student is still waiting
+  after 4 hours, one reminder alert. When needs_human is cleared again the alert
+  log is cleared too, so the next handoff alerts again.
 - Visit templates are only for stage visit_scheduled.
 - Nothing is sent twice: every send is written to a small log in the contact's
   last_follow_up_at field ("template@iso;template@iso").
@@ -23,6 +26,7 @@ IST = timezone(timedelta(hours=5, minutes=30))
 TERMINAL = {"opted_out", "lost", "booked", "visit_done"}
 NUDGE_STAGES = {"", "qualifying", "qualified"}
 NUDGE_TEMPLATES = ("lead_nudge_1", "lead_nudge_2")
+HANDOFF_KEYS = ("team_alert_handoff", "team_alert_handoff_2")
 
 
 @dataclass(frozen=True)
@@ -35,6 +39,7 @@ class Config:
     nudge2_h: float = 22
     lost_h: float = 48
     team_after_request_min: float = 30
+    handoff_realert_h: float = 4          # student still unanswered this long after the first handoff alert
     reminder24_h: float = 24
     reminder24_stop_h: float = 3          # no 24h reminder in the last 3 hours before the visit
     reminder24_min_gap_after_confirm_h: float = 3
@@ -136,6 +141,11 @@ def show_time(dt):
     return f"{h}:{dt.minute:02d}"
 
 
+def show_stamp(dt):
+    """Date and 24-hour time for the team, e.g. '17 Dec 23:08' (no AM/PM to misread)."""
+    return f"{show_date(dt)} {dt:%H:%M}"
+
+
 def first_name(lead):
     return (lead.name or "").strip().split(" ")[0] or "dost"
 
@@ -147,12 +157,44 @@ def decide(lead, now, cfg=Config()):
     stage = (lead.stage or "").strip().lower()
     if stage in TERMINAL:
         return []
+    handoff = _handoff_actions(lead, now, cfg, stage)
+    if handoff is not None:
+        return handoff
     if stage == "visit_scheduled":
         return _visit_actions(lead, now, cfg)
     if stage == "visit_requested":
         return _requested_actions(lead, now, cfg)
     if stage in NUDGE_STAGES:
         return _nudge_actions(lead, now, cfg)
+    return []
+
+
+def _handoff_actions(lead, now, cfg, stage):
+    """A student the agent passed to a person (complaint, asked for someone).
+
+    Returns None when this rule does not apply (normal rules continue). The visit stages have
+    their own team alerts, so they are left alone.
+    """
+    if stage in ("visit_requested", "visit_scheduled"):
+        return None
+    if not lead.needs_human:
+        if any(k in lead.sent for k in HANDOFF_KEYS):
+            rest = {k: v for k, v in lead.sent.items() if k not in HANDOFF_KEYS}
+            return [Action("set", fields={"last_follow_up_at": format_sent_log(rest)},
+                           reason="handled by the team, alert log cleared")]
+        return None
+    since = (lead.last_inbound or now).astimezone(IST)
+    when = show_stamp(since)
+    first, second = HANDOFF_KEYS
+    if first not in lead.sent:
+        return [Action("send", "team_alert", to="team", key=first,
+                       params=[first_name(lead), lead.phone, "Student ko insaan se baat karni hai ya complaint hai", when],
+                       reason="student needs a person")]
+    if (second not in lead.sent and lead.last_role == "user" and lead.last_inbound is not None
+            and now - lead.sent[first] >= cfg.hours(cfg.handoff_realert_h)):
+        return [Action("send", "team_alert", to="team", key=second,
+                       params=[first_name(lead), lead.phone, "Reminder: student reply ka intezaar kar raha hai", when],
+                       reason="student still waiting after the first alert")]
     return []
 
 
@@ -193,7 +235,7 @@ def _requested_actions(lead, now, cfg):
         since = lead.last_inbound.astimezone(IST)
         return [Action("send", "team_alert", to="team", key="team_alert_requested",
                        params=[first_name(lead), lead.phone, "Visit request, confirm karna baaki hai",
-                               f"{show_date(since)} {show_time(since)}"],
+                               show_stamp(since)],
                        reason="visit requested, team has not scheduled it")]
     return []
 
@@ -227,7 +269,7 @@ def _visit_actions(lead, now, cfg):
     if after >= cfg.hours(cfg.team_status_after_h) and "team_alert_status" not in sent:
         out.append(Action("send", "team_alert", to="team", key="team_alert_status",
                           params=[name, lead.phone, "Visit ho gayi? Status update karein",
-                                  f"{show_date(vdt)} {show_time(vdt)}"],
+                                  show_stamp(vdt)],
                           reason="visit time passed, status not updated"))
     if (cfg.hours(cfg.noshow_after_h) <= after <= cfg.hours(cfg.noshow_until_h)
             and "noshow_rescue" not in sent and not in_quiet_hours(now, cfg)):
