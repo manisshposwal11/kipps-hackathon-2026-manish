@@ -7,3 +7,6 @@ __pycache__/
 *.sqlite
 *.db
 node_modules/
+
+eval_out*.txt
+human_out*.txt
