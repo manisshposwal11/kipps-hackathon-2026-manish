@@ -3,15 +3,24 @@
 Reads (contacts, conversations) are safe. send_template() and update_contact()
 change things: the run script only calls them when you pass --send.
 
-Untested against the real API: send_template (the shape of `parameters` is
-not documented, so a list of strings is assumed) and update_contact (assumed
-to replace custom_fields, so the full merged dict is always sent).
+Checked against the real API on 17 Dec 2026:
+- send_template: the working call is POST /integrations/whatsapp-agent/send-template/
+  with the agent's own WhatsApp number (whatsapp_number) and `parameters` as a
+  dict keyed by component, {"body": ["value for {{1}}", ...]}. A plain list of
+  values (what this client sent before) gives HTTP 500.
+- Kipps answers "sent" even when Meta refuses the message later. The real result
+  shows up in the chat as delivery_status "delivery_failed" with an error code
+  (131042 = the WhatsApp Business account has no billing currency/payment set up).
+  Read it with failed_sends(). Kipps still charges credits for such messages.
+- update_contact: PATCH merges custom_fields; the full merged dict is still sent.
 """
 import json
 import time
 import urllib.error
 import urllib.request
 from datetime import datetime, timezone
+
+from .delivery import parse_error
 
 UA = "kipps-hackathon-manish/1.0 (python-urllib; follow-up worker)"
 
@@ -21,11 +30,12 @@ class KippsError(RuntimeError):
 
 
 class KippsClient:
-    def __init__(self, base_url, api_key, agent_uuid="", retries=3):
+    def __init__(self, base_url, api_key, agent_uuid="", retries=3, agent_number=""):
         self.base = base_url.rstrip("/")
         self.key = api_key
         self.agent_uuid = agent_uuid
         self.retries = retries
+        self.agent_number = "".join(ch for ch in str(agent_number or "") if ch.isdigit())
 
     def _request(self, method, path, body=None):
         data = json.dumps(body).encode() if body is not None else None
@@ -100,12 +110,36 @@ class KippsClient:
                     out.append(item)
         return sorted(out, key=lambda x: x[0])
 
+    def failed_sends(self, phone):
+        """[(datetime_utc, error_code, error_title)] for messages Meta refused, oldest first.
+
+        Only the latest ~10 messages of the chat are available.
+        """
+        data = self._request("GET", f"/integrations/whatsapp-conversation-by-number/?phone_number={phone}")
+        out = []
+        for conv in data.get("results", []):
+            if str(conv.get("phone_number")) != str(phone):
+                continue
+            for m in conv.get("messages", []):
+                if m.get("delivery_status") != "delivery_failed":
+                    continue
+                try:
+                    dt = datetime.fromisoformat(m["created_at"])
+                except (KeyError, ValueError):
+                    continue
+                code, title = parse_error(m.get("error_message"))
+                out.append((dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc), code, title))
+        return sorted(out, key=lambda x: x[0])
+
     # ----- writes (only used with --send) -----
     def send_template(self, template_name, to, parameters):
-        body = {"template_name": template_name, "to": to, "parameters": list(parameters)}
+        if not self.agent_number:
+            raise KippsError("AGENT_WHATSAPP (the agent's own WhatsApp number, digits) is not set in .env")
+        body = {"template_name": template_name, "to": to, "whatsapp_number": self.agent_number,
+                "parameters": {"body": [str(p) for p in parameters]}}
         if self.agent_uuid:
             body["agent_uuid"] = self.agent_uuid
-        return self._request("POST", "/integrations/external/whatsapp/send-template/", body)
+        return self._request("POST", "/integrations/whatsapp-agent/send-template/", body)
 
     def update_contact(self, contact_id, custom_fields):
         return self._request("PATCH", f"/api/v1/contacts/contacts/{contact_id}/", {"custom_fields": custom_fields})
