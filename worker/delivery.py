@@ -12,7 +12,8 @@ delivery_status "delivery_failed" with an error code. Two things follow:
 import json
 from datetime import timedelta
 
-BLOCKING_CODES = {131042}
+# 131042 billing not set up; 132001/132012/132015/132016 template missing, mismatched, paused or disabled
+BLOCKING_CODES = {131042, 132001, 132012, 132015, 132016}
 
 
 def parse_error(raw):

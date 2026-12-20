@@ -33,7 +33,7 @@ from .delivery import blocking, failed_keys
 from .kipps_client import KippsClient
 from .reconcile import RECONCILE_STAGES, reconcile, warnings
 from .rules import (Config, Lead, decide, find_clashes, format_sent_log, parse_sent_log, record_send,
-                    to_bool, to_int, IST, NUDGE_STAGES)
+                    refusal_count, MAX_REFUSALS, to_bool, to_int, IST, NUDGE_STAGES)
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -49,7 +49,23 @@ def load_env():
     return env
 
 
-def lead_from_contact(c, client):
+def safe_update(client, contact_id, base_fields, changes, out=print):
+    """Write `changes` on top of the contact's CURRENT fields, so a stale copy never overwrites newer data.
+
+    Returns the merged fields. If the fresh read fails the stale copy is used rather than losing the change.
+    """
+    try:
+        fresh = (client.get_contact(contact_id) or {}).get("custom_fields")
+    except Exception as e:
+        out(f"[note] could not re-read contact {contact_id} before writing, using the earlier copy: {e}")
+        fresh = None
+    merged = {**(fresh if isinstance(fresh, dict) and fresh else base_fields),
+              **{k: str(v) for k, v in changes.items()}}
+    client.update_contact(contact_id, merged)
+    return merged
+
+
+def lead_from_contact(c, client, out=print):
     cf = c.get("custom_fields") or {}
     name = cf.get("student_name") or c.get("first_name") or ""
     lead = Lead(phone=str(c.get("phone_number", "")), name=name, contact_id=str(c.get("id", "")),
@@ -60,7 +76,10 @@ def lead_from_contact(c, client):
                 sent=parse_sent_log(cf.get("last_follow_up_at")))
     stage = lead.stage.lower()
     if stage in NUDGE_STAGES or stage == "visit_requested" or lead.needs_human:    # only these need the chat history
-        lead.last_inbound, lead.last_role = client.last_messages(lead.phone)
+        try:
+            lead.last_inbound, lead.last_role = client.last_messages(lead.phone)
+        except Exception as e:      # unknown chat: send nothing for this lead this run, never crash
+            out(f"[note] could not read the chat of ...{lead.phone[-4:]}, skipping its nudges: {e}")
     return lead, dict(cf)
 
 
@@ -84,7 +103,7 @@ def repair_contact(c, client, today, send, out=print):
         out(f"[{'FIX ' if send else 'dry '}] {who}: {fields} - {reason}")
         cf = {**cf, **{k: str(v) for k, v in fields.items()}}
         if send:
-            client.update_contact(str(c.get("id", "")), cf)
+            cf = safe_update(client, str(c.get("id", "")), cf, fields, out)
     c["custom_fields"] = cf
     return count
 
@@ -116,9 +135,11 @@ def check_deliveries(contacts, client, now, send, out=print):
         if drop:
             out(f"[warn] {who}: Meta refused {', '.join(drop)}; removed from the send log so it is tried again")
             kept = {k: v for k, v in sent.items() if k not in drop}
+            for k in drop:      # remember the refusal so the same send is not retried forever
+                kept[f"refused{refusal_count(sent, k) + 1}_{k}"] = now
             cf["last_follow_up_at"] = format_sent_log(kept)
             if send:
-                client.update_contact(str(c.get("id", "")), cf)
+                cf = safe_update(client, str(c.get("id", "")), cf, {"last_follow_up_at": cf["last_follow_up_at"]}, out)
             c["custom_fields"] = cf
         hit = blocking(failures, min(recent.values()) - timedelta(minutes=1))
         if hit:
@@ -126,6 +147,49 @@ def check_deliveries(contacts, client, now, send, out=print):
     if reason:
         out(f"[HOLD] {reason}")
     return reason
+
+
+def _handle_contact(c, client, cfg, team_phone, send, templates, blocked, now, today, leads, out):
+    """Repairs and actions for one contact. Returns how many actions were planned."""
+    planned = repair_contact(c, client, today, send, out)
+    lead, cf = lead_from_contact(c, client, out)
+    leads.append(lead)
+    for a in decide(lead, now, cfg):
+        planned += 1
+        who = f"{lead.name or 'unknown'} ({lead.phone[-4:].rjust(len(lead.phone), '*')})"
+        if a.kind == "set":
+            out(f"[{'SET ' if send else 'dry '}] {who}: {a.fields} - {a.reason}")
+            if send:
+                cf = safe_update(client, lead.contact_id, cf, a.fields, out)
+            continue
+        to = team_phone if a.to == "team" else lead.phone
+        if blocked:
+            out(f"[hold] {who}: {a.template} -> {a.to} not sent - {blocked}")
+            continue
+        if a.key and refusal_count(lead.sent, a.key) >= MAX_REFUSALS:
+            out(f"[give up] {who}: {a.template} was refused by Meta {MAX_REFUSALS} times, not retried - the team should check")
+            continue
+        if a.to == "team" and not to:
+            out(f"[skip] {who}: {a.template} not sent, TEAM_PHONE is not set")
+            continue
+        really = send and templates
+        out(f"[{'SEND' if really else 'dry '}] {who}: {a.template} -> {a.to} {a.params} - {a.reason}")
+        if really:
+            client.send_template(a.template, to, a.params)
+            fields = record_send(lead, a, now)
+            lead.sent = parse_sent_log(fields["last_follow_up_at"])    # remembered even if the write below fails
+            lead.follow_up_count = to_int(fields.get("follow_up_count", lead.follow_up_count))
+            for attempt in range(3):
+                try:
+                    cf = safe_update(client, lead.contact_id, cf, fields, out)
+                    break
+                except Exception as e:
+                    out(f"[warn] {who}: template sent but the send log could not be saved (try {attempt + 1}/3): {e}")
+                    time.sleep(2)
+            else:
+                out(f"[ALERT] {who}: {a.template} WAS SENT but not logged; fix last_follow_up_at by hand or it may repeat")
+                break
+    return planned
 
 
 def run_once(client, cfg, team_phone, send, only=None, now=None, out=print, templates=True):
@@ -138,34 +202,10 @@ def run_once(client, cfg, team_phone, send, only=None, now=None, out=print, temp
     today = now.astimezone(IST).date()
     blocked = check_deliveries(contacts, client, now, send, out)
     for c in contacts:
-        fixes = repair_contact(c, client, today, send, out)
-        planned += fixes
-        lead, cf = lead_from_contact(c, client)
-        leads.append(lead)
-        for a in decide(lead, now, cfg):
-            planned += 1
-            who = f"{lead.name or 'unknown'} ({lead.phone[-4:].rjust(len(lead.phone), '*')})"
-            if a.kind == "set":
-                out(f"[{'SET ' if send else 'dry '}] {who}: {a.fields} - {a.reason}")
-                if send:
-                    client.update_contact(lead.contact_id, {**cf, **{k: str(v) for k, v in a.fields.items()}})
-                continue
-            to = team_phone if a.to == "team" else lead.phone
-            if blocked:
-                out(f"[hold] {who}: {a.template} -> {a.to} not sent - {blocked}")
-                continue
-            really = send and templates
-            out(f"[{'SEND' if really else 'dry '}] {who}: {a.template} -> {a.to} {a.params} - {a.reason}")
-            if a.to == "team" and not to:
-                out("       skipped: TEAM_PHONE is not set")
-                continue
-            if really:
-                client.send_template(a.template, to, a.params)
-                fields = record_send(lead, a, now)
-                cf = {**cf, **{k: str(v) for k, v in fields.items()}}
-                client.update_contact(lead.contact_id, cf)
-                lead.sent = parse_sent_log(fields["last_follow_up_at"])
-                lead.follow_up_count = to_int(fields.get("follow_up_count", lead.follow_up_count))
+        try:
+            planned += _handle_contact(c, client, cfg, team_phone, send, templates, blocked, now, today, leads, out)
+        except Exception as e:      # one bad contact must never stop the others
+            out(f"[error] contact {c.get('id')} skipped this run: {e}")
     for d, t, n in find_clashes(leads, cfg.clash_limit):
         out(f"[note] {n} students want {d} {t} (limit {cfg.clash_limit}): the team should move some")
     mode = ("SENT" if templates else "repairs written, no templates sent") if send else "dry run"
@@ -191,8 +231,13 @@ def main(argv=None):
                          agent_number=env.get("AGENT_WHATSAPP", ""))
     cfg = Config(time_scale=a.scale, quiet_enabled=not a.no_quiet)
     while True:
-        run_once(client, cfg, env.get("TEAM_PHONE", ""), a.send or a.repair_only, a.only,
-                 templates=not a.repair_only)
+        try:
+            run_once(client, cfg, env.get("TEAM_PHONE", ""), a.send or a.repair_only, a.only,
+                     templates=not a.repair_only)
+        except Exception as e:      # a failed run (network, Kipps down) must not kill --loop
+            print(f"[error] run failed, will retry: {e}")
+            if not a.loop:
+                return 1
         if not a.loop:
             return 0
         time.sleep(a.loop * 60)

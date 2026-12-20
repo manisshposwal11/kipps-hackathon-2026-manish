@@ -110,6 +110,14 @@ def parse_sent_log(text):
     return out
 
 
+MAX_REFUSALS = 2    # Meta refused the same send this many times: stop trying and let the team handle it
+
+
+def refusal_count(sent, key):
+    """How many times a send with this key was refused (counted by refusedN_<key> entries in the log)."""
+    return sum(1 for k in sent if k.startswith("refused") and k.endswith("_" + key))
+
+
 def format_sent_log(sent, keep=14):
     items = sorted(sent.items(), key=lambda kv: kv[1])[-keep:]
     return ";".join(f"{k}@{v.isoformat()}" for k, v in items)
@@ -221,7 +229,9 @@ def _nudge_actions(lead, now, cfg):
     if count == 0 and silent >= cfg.hours(cfg.nudge1_h):
         return [Action("send", "lead_nudge_1", params=[first_name(lead)], key="lead_nudge_1",
                        reason="first nudge")]
-    if count == 1 and silent >= cfg.hours(cfg.nudge2_h):
+    nudge1_at = sent_nudges.get("lead_nudge_1")
+    gap_ok = nudge1_at is None or now - nudge1_at >= cfg.hours(max(cfg.nudge2_h - cfg.nudge1_h, 1))
+    if count == 1 and silent >= cfg.hours(cfg.nudge2_h) and gap_ok:
         return [Action("send", "lead_nudge_2", params=[first_name(lead)], key="lead_nudge_2",
                        reason="second nudge")]
     return []

@@ -42,14 +42,23 @@ def norm_words(text):
     return re.sub(r"[^\w\s:\u0900-\u097F]", " ", text.lower()).split()
 
 
+WEAK_YES = {"kar", "karo", "कर", "करो"}      # only a yes in a very short reply ("kar do"), not "price kam kar do"
+QUESTION_WORDS = {"kya", "kab", "kaise", "kaisa", "kyu", "kyun", "kitna", "kitne", "kahan", "kaun", "kam",
+                  "price", "rent", "sakte", "sakta", "sakti", "rahe", "raha", "what", "when", "how", "why",
+                  "which", "can", "could", "क्या", "कब", "कैसे", "कितना", "कम"}
+
+
 def is_clear_yes(text):
-    """A short, plain yes. A reply with a number, a "but" or a no is not clear."""
+    """A short, plain yes. A reply with a number, a "but", a no or a question is not clear."""
     words = norm_words(text or "")
-    if not words or len(words) > 6 or re.search(r"\d", text):
+    if not words or len(words) > 6 or re.search(r"\d", text) or "?" in text:
         return False
-    if any(w in NO_WORDS for w in words):
+    if any(w in NO_WORDS or w in QUESTION_WORDS for w in words):
         return False
-    return any(w in YES_WORDS for w in words)
+    strong = [w for w in words if w in YES_WORDS and w not in WEAK_YES]
+    if strong:
+        return True
+    return len(words) <= 2 and any(w in WEAK_YES for w in words)
 
 
 def _time_of(text):

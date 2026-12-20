@@ -37,13 +37,13 @@ class KippsClient:
         self.retries = retries
         self.agent_number = "".join(ch for ch in str(agent_number or "") if ch.isdigit())
 
-    def _request(self, method, path, body=None):
+    def _request(self, method, path, body=None, retries=None):
         data = json.dumps(body).encode() if body is not None else None
         headers = {"Authorization": f"Api-Key {self.key}", "Accept": "application/json", "User-Agent": UA}
         if data is not None:
             headers["Content-Type"] = "application/json"
         last = None
-        for attempt in range(self.retries):
+        for attempt in range(self.retries if retries is None else retries):
             req = urllib.request.Request(self.base + path, data=data, headers=headers, method=method)
             try:
                 with urllib.request.urlopen(req, timeout=40) as r:
@@ -54,7 +54,7 @@ class KippsClient:
                 last = KippsError(f"{method} {path} -> HTTP {e.code}: {text}")
                 if e.code < 500 and e.code != 429:
                     raise last
-            except (urllib.error.URLError, TimeoutError) as e:
+            except (urllib.error.URLError, TimeoutError, OSError, ValueError) as e:   # incl. connection reset, bad JSON
                 last = KippsError(f"{method} {path} -> {e}")
             time.sleep(2 ** attempt)
         raise last
@@ -70,6 +70,10 @@ class KippsClient:
             nxt = page.get("next")
             path = nxt.replace(self.base, "") if nxt else None
         return out
+
+    def get_contact(self, contact_id):
+        """The single contact as it is now (used to merge, so a write never overwrites newer fields)."""
+        return self._request("GET", f"/api/v1/contacts/contacts/{contact_id}/")
 
     def last_messages(self, phone):
         """Return (last_inbound_datetime_utc, role_of_last_message) from the newest conversation data."""
@@ -139,7 +143,8 @@ class KippsClient:
                 "parameters": {"body": [str(p) for p in parameters]}}
         if self.agent_uuid:
             body["agent_uuid"] = self.agent_uuid
-        return self._request("POST", "/integrations/whatsapp-agent/send-template/", body)
+        # one try only: a timeout may still have sent it, and a retry would message the student twice
+        return self._request("POST", "/integrations/whatsapp-agent/send-template/", body, retries=1)
 
     def update_contact(self, contact_id, custom_fields):
         return self._request("PATCH", f"/api/v1/contacts/contacts/{contact_id}/", {"custom_fields": custom_fields})

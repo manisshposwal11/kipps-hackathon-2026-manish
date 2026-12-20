@@ -47,7 +47,7 @@ class Capture(KippsClient):
         self.calls = []
         self.chat = {"results": []}
 
-    def _request(self, method, path, body=None):
+    def _request(self, method, path, body=None, retries=None):
         self.calls.append((method, path, body))
         return self.chat if method == "GET" else {"result": {"delivery_status": "sent"}}
 
@@ -117,7 +117,7 @@ class Worker(unittest.TestCase):
         reason = check_deliveries(fake.list_contacts(), fake, self.NOW, True, lines.append)
         self.assertIn("131042", reason)
         self.assertEqual(len(fake.updates), 1)
-        self.assertEqual(parse_sent_log(fake.updates[0]["last_follow_up_at"]), {})
+        self.assertEqual(set(parse_sent_log(fake.updates[0]["last_follow_up_at"])), {"refused1_team_alert_handoff"})
         self.assertTrue(any("[HOLD]" in l for l in lines))
 
     def test_dry_run_changes_nothing(self):
@@ -147,7 +147,7 @@ class Worker(unittest.TestCase):
         fake = Fake(sent, [(sent + timedelta(seconds=20), 131042, "billing")])
         reason = check_deliveries(fake.list_contacts(), fake, self.NOW, True, lambda s: None)
         self.assertIn("131042", reason)
-        self.assertEqual(parse_sent_log(fake.updates[0]["last_follow_up_at"]), {})
+        self.assertEqual(set(parse_sent_log(fake.updates[0]["last_follow_up_at"])), {"refused1_team_alert_handoff"})
 
     def test_repair_only_sends_no_template_and_writes_no_send_log(self):
         fake = Fake(T0 - timedelta(hours=40), [])
