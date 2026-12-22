@@ -1,0 +1,65 @@
+name: Follow-up worker
+
+on:
+  schedule:
+    - cron: "*/10 * * * *"
+  workflow_dispatch:
+    inputs:
+      send:
+        description: "Really send (false = dry run)"
+        type: boolean
+        default: false
+      only:
+        description: "Only this phone (digits with country code)"
+        type: string
+        default: ""
+      scale:
+        description: "Demo time scale (80 = 4 h becomes 3 min)"
+        type: string
+        default: "1"
+      no_quiet:
+        description: "Ignore quiet hours"
+        type: boolean
+        default: false
+
+concurrency:
+  group: followup-worker
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Run worker
+        env:
+          KIPPS_BASE_URL: ${{ secrets.KIPPS_BASE_URL }}
+          KIPPS_API_KEY: ${{ secrets.KIPPS_API_KEY }}
+          AGENT_WHATSAPP: ${{ secrets.AGENT_WHATSAPP }}
+          TEAM_PHONE: ${{ secrets.TEAM_PHONE }}
+          EVENT: ${{ github.event_name }}
+          IN_SEND: ${{ inputs.send }}
+          IN_ONLY: ${{ inputs.only }}
+          IN_SCALE: ${{ inputs.scale }}
+          IN_NOQUIET: ${{ inputs.no_quiet }}
+          REPO_SEND: ${{ vars.FOLLOWUP_SEND }}
+        run: |
+          set -o pipefail
+          ARGS=""
+          if [ "$EVENT" = "workflow_dispatch" ]; then
+            [ "$IN_SEND" = "true" ] && ARGS="$ARGS --send"
+            [ -n "$IN_ONLY" ] && ARGS="$ARGS --only $IN_ONLY"
+            [ -n "$IN_SCALE" ] && ARGS="$ARGS --scale $IN_SCALE"
+            [ "$IN_NOQUIET" = "true" ] && ARGS="$ARGS --no-quiet"
+          else
+            [ "$REPO_SEND" = "true" ] && ARGS="$ARGS --send"
+          fi
+          echo "worker args:$ARGS"
+          python -m worker.run $ARGS 2>&1 | sed -E 's/[0-9]{6,10}([0-9]{4})/XXXX\1/g'
