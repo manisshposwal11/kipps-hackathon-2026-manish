@@ -49,4 +49,5 @@ A plain, dated record of what I actually did. Commits in this repo are dated whe
 ## 23 Dec 2026
 - Built the voice channel after all: "Ghar Sathi Voice" on the same Contact and knowledge base as the WhatsApp agent. Placed real outbound test calls from the dashboard and checked the result in Call History and on the Contact (stage went from `qualifying` to `visit_requested`).
 - Recorded the demo video (WhatsApp flow, architecture, voice call) and drew the final architecture picture (`docs/architecture-v1.png`).
-- Wrote `docs/voice-agent.md` and updated the README and architecture notes so they match the demo: the agent confirms the booking.
+- Wrote `docs/voice-agent.md` and updated the README and architecture notes so they match the demo: the WhatsApp agent confirms the booking.
+- Note on the 17 Dec entry above ("the agent never books, a person confirms"): that was true that day. Later the WhatsApp agent was set up to create the calendar booking itself, so that line is no longer how it works. The voice agent still only saves `visit_requested` and the team sends the slots on WhatsApp.
