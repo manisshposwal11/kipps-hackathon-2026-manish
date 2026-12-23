@@ -73,10 +73,30 @@ class Evaluate(unittest.TestCase):
     def test_global_checks(self):
         self.assertTrue(any("empty reply after a function call" in f for f in
                             ev.global_checks(run_of([""], calls=[[("manage_contact", {})]]))))
-        self.assertTrue(any("blank line" in f for f in ev.global_checks(run_of(["a\n\nb"]))))
-        self.assertTrue(any("longer than 3" in f for f in ev.global_checks(run_of(["a\nb\nc\nd"]))))
+        self.assertTrue(any("line break" in f for f in ev.global_checks(run_of(["a\n\nb"]))))
+        self.assertTrue(any("line break" in f for f in ev.global_checks(run_of(["a\nb"]))))
+        self.assertTrue(any("45 words" in f for f in ev.global_checks(run_of([" ".join(["w"] * 46)]))))
+        for bad in ("Details note kar li", "Maine request team ko bhej di hai", "Saved!", "noted"):
+            self.assertTrue(any("noting, saving" in f for f in ev.global_checks(run_of([bad]))), bad)
+        self.assertEqual(ev.global_checks(run_of(["Theek hai Amit, aapka budget kitna hai?"])), [])
         self.assertTrue(any("introduces" in f for f in ev.global_checks(run_of(["Hi", "Main Ghar Sathi hoon"]))))
         self.assertEqual(ev.global_checks(run_of(["Main Ghar Sathi hoon", "Naam?"])), [])
+
+    def test_tools_each_turn(self):
+        run = run_of(["a", "b"], calls=[[("find_contact_by_field", {})], []])
+        fails = ev.evaluate({"expect": {"tools_each_turn": ["find_contact_by_field"]}}, run)
+        self.assertEqual(len(fails), 1)
+        self.assertIn("[2]", fails[0])
+
+    def test_visible_contents_keeps_last_user_turns(self):
+        u = lambda s: {"role": "user", "parts": [{"text": s}]}
+        m = lambda s: {"role": "model", "parts": [{"text": s}]}
+        fr = {"role": "user", "parts": [{"functionResponse": {"name": "x", "response": {}}}]}
+        contents = [u("1"), m("a"), u("2"), m("b"), fr, u("3")]
+        self.assertEqual(ev.visible_contents(contents, 0), contents)
+        self.assertEqual(ev.visible_contents(contents, 5), contents)
+        self.assertEqual(ev.visible_contents(contents, 2), contents[2:])
+        self.assertEqual(ev.visible_contents(contents, 1), contents[5:])
 
     def test_reply_regexes_and_question(self):
         run = run_of(["Rent 5000 hai"])
