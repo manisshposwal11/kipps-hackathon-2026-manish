@@ -19,7 +19,7 @@ A PG or hostel operator gets many WhatsApp enquiries ("pg chahiye"). Most are an
 | Kipps part | What I use it for |
 |---|---|
 | **WhatsApp Agent** | The agent that talks to the student (active prompt in `docs/prompts/agent-prompt-v4.md`). |
-| **Voice Agent** | "Ghar Sathi Voice": the same job on a phone call, with outbound calls from the dashboard (see `docs/voice-agent.md`). Call History shows duration, credits, recording and transcript. |
+| **Voice Agent** | "Ghar Sathi Voice": calls the student, asks if they can come for a viewing, answers from the Knowledge Base and saves `visit_requested`. Outbound calls from the dashboard (see `docs/voice-agent.md`). Call History shows duration, credits, recording and transcript. |
 | **Knowledge Base** | Fictional PG facts (rent, deposit, timings, visit slots), used by both agents through RAG. |
 | **Contacts / CMS** | The lead record. Custom fields hold name, area, budget, room type, food, move-in date, visit date and time, stage, `needs_human`, lost reason. |
 | **Agent functions** | `manage_contact` (save), `find_contact_by_field` (remember the student), Google Calendar (free slots and the booking), handoff and team alert. |
