@@ -2,7 +2,7 @@ name: Follow-up worker
 
 on:
   schedule:
-    - cron: "*/10 * * * *"
+    - cron: "7,17,27,37,47,57 * * * *"
   workflow_dispatch:
     inputs:
       send:
@@ -10,7 +10,7 @@ on:
         type: boolean
         default: false
       only:
-        description: "Only this phone (digits with country code)"
+        description: "Only this phone (last 4 digits is enough)"
         type: string
         default: ""
       scale:
@@ -61,5 +61,4 @@ jobs:
           else
             [ "$REPO_SEND" = "true" ] && ARGS="$ARGS --send"
           fi
-          echo "worker args:$ARGS"
-          python -m worker.run $ARGS 2>&1 | sed -E 's/[0-9]{6,10}([0-9]{4})/XXXX\1/g'
+          { echo "worker args:$ARGS"; python -m worker.run $ARGS 2>&1; } | sed -E 's/[0-9]{6,10}([0-9]{4})/XXXX\1/g'
