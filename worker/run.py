@@ -197,7 +197,7 @@ def run_once(client, cfg, team_phone, send, only=None, now=None, out=print, temp
     now = now or datetime.now(timezone.utc)
     contacts = client.list_contacts()
     if only:
-        contacts = [c for c in contacts if str(c.get("phone_number")) == only]
+        contacts = [c for c in contacts if str(c.get("phone_number")).endswith(only)]    # full number or just its last digits
     leads, planned = [], 0
     today = now.astimezone(IST).date()
     blocked = check_deliveries(contacts, client, now, send, out)
@@ -218,7 +218,7 @@ def main(argv=None):
     ap.add_argument("--send", action="store_true", help="really send templates and update contacts")
     ap.add_argument("--repair-only", action="store_true",
                     help="write contact fixes (repairs, stage changes) but never send a template")
-    ap.add_argument("--only", help="only this phone number (digits with country code)")
+    ap.add_argument("--only", help="only this phone number (full number, or its last 4+ digits)")
     ap.add_argument("--scale", type=float, default=1.0, help="demo mode: 60 = every hour becomes a minute")
     ap.add_argument("--no-quiet", action="store_true", help="ignore quiet hours")
     ap.add_argument("--loop", type=float, help="repeat every N minutes")
